@@ -123,7 +123,7 @@ Runtime-приоритет после связки:
 
 ### Миграция
 
-Регистрируйте поставляемую миграцию **по namespace** — без путей в `vendor/`:
+Регистрируйте поставляемые миграции **по namespace** — без путей в `vendor/`:
 
 ```php
 // config/common/di/migration.php
@@ -143,6 +143,11 @@ return [
 ./yii migrate:up
 ./yii migrate:down --limit=1
 ```
+
+`M261223000000WidenSettingsValue` расширяет `value` с `TEXT` до `LONGTEXT` в MySQL и
+MariaDB, в остальных базах ничего не делает. `TEXT` там вмещает 65 535 байт, и
+MariaDB **теряет более длинное значение без ошибки**. `down()` оставляет колонку
+широкой.
 
 `yiisoft/db-migration` строит миграцию через `Injector::make()`, поэтому она
 получает value object имени таблицы из контейнера так же, как и провайдер —

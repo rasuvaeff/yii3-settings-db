@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: on MariaDB a setting value over 65,535 bytes was lost without an error (70,000 bytes were stored as 4,464), because `value` is `TEXT`. The new migration `M261223000000WidenSettingsValue` widens it to `LONGTEXT` on MySQL and MariaDB; it skips a column already widened by hand and does nothing on PostgreSQL and SQLite. It rebuilds the table — see UPGRADE.md (#45).
+
 ## 2.2.0 — 2026-11-20
 
 - `settings:report` now prints the source row for every defined key, including invalid ones, and labels the problem line by the real source (`Invalid db|config|default value for "key": …`) instead of always "stored" (#37). New `DbSettingsProvider::sourceOf()` resolves the source without reading the value.

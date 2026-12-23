@@ -1,5 +1,21 @@
 # Upgrade guide
 
+## 2.2 → unreleased
+
+### MySQL and MariaDB: widen `value`
+
+```bash
+./yii migrate:up
+```
+
+`M261223000000WidenSettingsValue` changes `value` from `TEXT` to `LONGTEXT`. It does
+nothing on PostgreSQL and SQLite, nor on a column you already widened. The order
+against the code deploy does not matter.
+
+The type change rebuilds the table and blocks writes until it is done; a settings
+table is normally small. A value MariaDB already cut cannot be recovered: set it
+again.
+
 ## 1.x → 2.0
 
 The bundled migration moved into the package namespace:

@@ -116,7 +116,7 @@ Runtime precedence after wiring:
 
 ### Migration
 
-Register the bundled migration **by namespace** — no vendor paths:
+Register the bundled migrations **by namespace** — no vendor paths:
 
 ```php
 // config/common/di/migration.php
@@ -136,6 +136,11 @@ return [
 ./yii migrate:up
 ./yii migrate:down --limit=1
 ```
+
+`M261223000000WidenSettingsValue` widens `value` from `TEXT` to `LONGTEXT` on MySQL
+and MariaDB and does nothing elsewhere. `TEXT` ends at 65,535 bytes there, and
+MariaDB **loses a longer value without an error**. Its `down()` keeps the wider
+column.
 
 `yiisoft/db-migration` resolves the migration through `Injector::make()`, so
 it picks up the table-name value object from the container the same way the
