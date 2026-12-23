@@ -1,6 +1,6 @@
 # Upgrade guide
 
-## 2.2 → unreleased
+## 2.2 → 2.3
 
 ### MySQL and MariaDB: widen `value`
 

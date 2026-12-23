@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.3.0 — 2026-12-23
 
 - Fixed: on MariaDB a setting value over 65,535 bytes was lost without an error (70,000 bytes were stored as 4,464), because `value` is `TEXT`. The new migration `M261223000000WidenSettingsValue` widens it to `LONGTEXT` on MySQL and MariaDB; it skips a column already widened by hand and does nothing on PostgreSQL and SQLite. It rebuilds the table — see UPGRADE.md (#45).
 
