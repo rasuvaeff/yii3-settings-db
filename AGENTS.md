@@ -63,6 +63,9 @@ make test
 - Migrations live in `src/Migration/` and are therefore covered by cs, psalm and
   infection. `MigrationTableNameTest` asserts the column set — without it,
   `ArrayItemRemoval` mutants in `createTable` escape and the MSI gate fails.
+- `M261223000000WidenSettingsValue` acts on the MySQL driver only: `TEXT` ends at
+  65,535 bytes there, and MariaDB truncates an upsert silently (#45). The
+  `database-integration` CI job checks it on MySQL, MariaDB and PostgreSQL.
 - `setSourceNamespaces()` registration works as of `yiisoft/db-migration` ^2.1.
   Earlier releases (≤ 2.0.1) matched the PSR-4 map by string prefix, so
   `Rasuvaeff\Yii3SettingsDb\Migration` resolved into the core package and

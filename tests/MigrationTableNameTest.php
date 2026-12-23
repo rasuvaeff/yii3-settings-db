@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Rasuvaeff\Yii3SettingsDb\Tests;
 
 use Rasuvaeff\Yii3SettingsDb\Migration\M260605120000CreateSettingsTable;
+use Rasuvaeff\Yii3SettingsDb\Migration\M261223000000WidenSettingsValue;
 use Rasuvaeff\Yii3SettingsDb\SettingsTableName;
 use Testo\Assert;
 use Testo\Codecov\Covers;
@@ -28,6 +29,7 @@ use Yiisoft\Test\Support\SimpleCache\MemorySimpleCache;
  */
 #[Test]
 #[Covers(M260605120000CreateSettingsTable::class)]
+#[Covers(M261223000000WidenSettingsValue::class)]
 final class MigrationTableNameTest
 {
     private ConnectionInterface $db;
@@ -91,6 +93,18 @@ final class MigrationTableNameTest
         $migration->down($builder);
 
         Assert::null($this->db->getTableSchema('custom_tbl', true));
+    }
+
+    public function widenValueMigrationLeavesOtherDriversAlone(): void
+    {
+        $this->make(new SimpleContainer([]))->up($this->builder());
+        $migration = new M261223000000WidenSettingsValue();
+
+        // yiisoft/db-sqlite cannot alter a column, so an attempt would throw
+        $migration->up($this->builder());
+        $migration->down($this->builder());
+
+        Assert::same($this->db->getTableSchema('settings', true)?->getColumn('value')?->getDbType(), 'text');
     }
 
     private function make(SimpleContainer $container): M260605120000CreateSettingsTable
