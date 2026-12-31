@@ -44,6 +44,27 @@ final readonly class SettingRowMapper
         };
     }
 
+    /**
+     * Refuses text the database would store changed without an error: PostgreSQL
+     * cuts it at a NUL byte, MariaDB replaces invalid UTF-8 with `?`.
+     *
+     * @throws \InvalidArgumentException
+     */
+    public function assertStorable(string $key, string $stored, string $driver): void
+    {
+        if ($driver === 'pgsql' && str_contains($stored, "\0")) {
+            throw new \InvalidArgumentException(
+                message: sprintf('Setting "%s" contains a NUL byte, which PostgreSQL cannot store', $key),
+            );
+        }
+
+        if (\in_array($driver, ['mysql', 'pgsql'], strict: true) && preg_match('//u', $stored) !== 1) {
+            throw new \InvalidArgumentException(
+                message: sprintf('Setting "%s" is not valid UTF-8', $key),
+            );
+        }
+    }
+
     private function parseString(string $key, mixed $value): string
     {
         if (!\is_string($value)) {
@@ -155,7 +176,8 @@ final readonly class SettingRowMapper
     private function floatStorage(mixed $value): string
     {
         /** @var float $value */
-        return (string) $value;
+        // a string cast keeps only `precision` digits, 14 by default
+        return var_export($value, return: true);
     }
 
     private function boolStorage(mixed $value): string

@@ -31,7 +31,11 @@ final class ReencryptSettingsCommand extends Command
     #[\Override]
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        $count = $this->settings->reencryptSecrets();
+        $count = $this->settings->reencryptSecrets(
+            static function (string $key, \Throwable $reason) use ($output): void {
+                $output->writeln(sprintf('Skipped "%s": %s', $key, $reason->getMessage()));
+            },
+        );
 
         $output->writeln(sprintf('Re-encrypted %d secret setting(s).', $count));
 

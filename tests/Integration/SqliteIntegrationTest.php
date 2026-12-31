@@ -560,6 +560,79 @@ final class SqliteIntegrationTest
         Assert::same($this->queryStoredValue('billing.stripe_key'), 'enc:v:nokeyid');
     }
 
+    public function reencryptSecretsNamesTheSecretsItSkipped(): void
+    {
+        $provider = $this->providerOnLooseTable($this->keyRing('active'));
+        $this->insertLooseRow(key: 'billing.stripe_key', value: 'enc:v:retired:YQ==:YQ==');
+        $this->insertLooseRow(key: 'billing.webhook_secret', value: null);
+        $skipped = [];
+
+        $count = $provider->reencryptSecrets(static function (string $key, \Throwable $reason) use (&$skipped): void {
+            $skipped[$key] = $reason->getMessage();
+        });
+
+        Assert::same($count, 0);
+        Assert::same($skipped, [
+            'billing.stripe_key' => 'Invalid nonce length in envelope',
+            'billing.webhook_secret' => 'Malformed stored value for secret setting "billing.webhook_secret"',
+        ]);
+    }
+
+    public function aSecretSavedDuringReencryptionIsKept(): void
+    {
+        $this->insertRawRow(key: 'billing.stripe_key', value: 'enc:before');
+        $provider = $this->providerWithCipher($this->cipherWithRival(
+            fn(): mixed => $this->insertOrReplaceRawRow(key: 'billing.stripe_key', value: 'enc:saved'),
+            times: 1,
+        ));
+
+        Assert::same($provider->reencryptSecrets(), 1);
+        Assert::same($this->queryStoredValue('billing.stripe_key'), 'enc:saved+');
+    }
+
+    public function aSecretRemovedDuringReencryptionStaysRemoved(): void
+    {
+        $this->insertRawRow(key: 'billing.stripe_key', value: 'enc:before');
+        $provider = $this->providerWithCipher($this->cipherWithRival(
+            fn(): mixed => $this->db->createCommand()->delete('settings', ['key' => 'billing.stripe_key'])->execute(),
+            times: 1,
+        ));
+
+        Assert::same($provider->reencryptSecrets(), 0);
+        Assert::null($this->queryStoredValue('billing.stripe_key'));
+    }
+
+    public function aSecretThatChangesOnEveryAttemptIsReported(): void
+    {
+        $this->insertRawRow(key: 'billing.stripe_key', value: 'enc:before');
+        $saves = 0;
+        $provider = $this->providerWithCipher($this->cipherWithRival(
+            function () use (&$saves): void {
+                $this->insertOrReplaceRawRow(key: 'billing.stripe_key', value: 'enc:save-' . ++$saves);
+            },
+            times: 10,
+        ));
+        $skipped = [];
+
+        $count = $provider->reencryptSecrets(static function (string $key, \Throwable $reason) use (&$skipped): void {
+            $skipped[] = $key . ': ' . $reason->getMessage();
+        });
+
+        Assert::same($count, 0);
+        Assert::same($skipped, ['billing.stripe_key: The value changed on every attempt']);
+        Assert::same($this->queryStoredValue('billing.stripe_key'), 'enc:save-3');
+    }
+
+    public function setManyWritesInTheOrderOfTheKeys(): void
+    {
+        $this->provider()->setMany(['vat.rate' => 19.5, 'mail.from' => 'a@example.com', 'orders.max_items' => 7]);
+
+        Assert::same(
+            $this->db->createCommand('SELECT "key" FROM settings ORDER BY rowid')->queryColumn(),
+            ['mail.from', 'orders.max_items', 'vat.rate'],
+        );
+    }
+
     public function reencryptSecretsSkipsAStoredValueThatIsNotAString(): void
     {
         $provider = $this->providerOnLooseTable($this->keyRing('active'));
@@ -762,6 +835,41 @@ final class SqliteIntegrationTest
             definitions: $defs,
             cipher: $cipher,
         );
+    }
+
+    /**
+     * Marks what it encrypts with a plus and lets another process act between
+     * the read of a row and its update.
+     *
+     * @param \Closure(): mixed $rival
+     */
+    private function cipherWithRival(\Closure $rival, int $times): Cipher
+    {
+        return new class ($rival, $times) implements Cipher {
+            /**
+             * @param \Closure(): mixed $rival
+             */
+            public function __construct(
+                private readonly \Closure $rival,
+                private int $times,
+            ) {}
+
+            #[\Override]
+            public function encrypt(string $plaintext, string $aad): string
+            {
+                return $plaintext . '+';
+            }
+
+            #[\Override]
+            public function decrypt(string $ciphertext, string $aad): string
+            {
+                if ($this->times-- > 0) {
+                    ($this->rival)();
+                }
+
+                return $ciphertext;
+            }
+        };
     }
 
     private function keyRing(string $activeKeyId): KeyRing

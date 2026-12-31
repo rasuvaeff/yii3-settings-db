@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.4.0 — 2026-12-31
+
+- **Fixed:** on MySQL and MariaDB `getByPrefix()` ignored stored values and returned defaults or config values (#48).
+- **Fixed:** `reencryptSecrets()` and `settings:reencrypt` no longer replace a secret saved during the run with the older value (#48).
+- **Fixed:** floats keep all their digits. They were cut to 14 (the `precision` ini setting). Rows written earlier stay cut until the setting is saved again (#48).
+- **Fixed:** secrets encrypted under a key id with a colon (`2026:01`) can be decrypted, including the ones already stored (#48).
+- **Changed:** `set()` and `setMany()` throw `InvalidArgumentException` for text the database would change without an error: a NUL byte on PostgreSQL, invalid UTF-8 on PostgreSQL, MySQL and MariaDB. PostgreSQL and MySQL already refused invalid UTF-8, with an exception of the driver (#48).
+- `setMany()` writes the rows in key order, so batches with the same keys in a different order no longer deadlock (#48).
+- `reencryptSecrets()` takes an optional `onSkipped` callback, and `settings:reencrypt` prints the secrets it could not move to the active key (#48).
+
 ## 2.3.0 — 2026-12-23
 
 - Fixed: on MariaDB a setting value over 65,535 bytes was lost without an error (70,000 bytes were stored as 4,464), because `value` is `TEXT`. The new migration `M261223000000WidenSettingsValue` widens it to `LONGTEXT` on MySQL and MariaDB; it skips a column already widened by hand and does nothing on PostgreSQL and SQLite. It rebuilds the table — see UPGRADE.md (#45).

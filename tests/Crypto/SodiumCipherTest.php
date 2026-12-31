@@ -45,6 +45,36 @@ final class SodiumCipherTest
         Assert::same($decrypted, $plaintext);
     }
 
+    public function aKeyIdMayContainColons(): void
+    {
+        $ring = new KeyRing(
+            keys: ['2026:01' => str_repeat('a', 32), '2026' => str_repeat('b', 32)],
+            activeKeyId: '2026:01',
+        );
+        $cipher = new SodiumCipher(keyRing: $ring);
+        $envelope = $cipher->encrypt(plaintext: 'secret', aad: 'my.key');
+
+        Assert::same($cipher->decrypt(ciphertext: $envelope, aad: 'my.key'), 'secret');
+        Assert::true($cipher->isUnderActiveKey($envelope));
+    }
+
+    #[DataProvider('foreignEnvelopeProvider')]
+    public function onlyAnEnvelopeOfTheActiveKeyIsUnderIt(string $envelope): void
+    {
+        Assert::false($this->cipher->isUnderActiveKey($envelope));
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function foreignEnvelopeProvider(): iterable
+    {
+        yield 'another key' => ['enc:v:key-2024:YQ==:YQ=='];
+        yield 'plaintext' => ['key-2025:YQ==:YQ=='];
+        yield 'no key id' => ['enc:v:YQ==:YQ=='];
+        yield 'one part' => ['enc:v:key-2025'];
+    }
+
     public function tamperedCiphertextThrows(): void
     {
         $ciphertext = $this->cipher->encrypt(plaintext: 'secret', aad: 'my.key');

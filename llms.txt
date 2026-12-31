@@ -13,6 +13,7 @@ composer require rasuvaeff/yii3-settings-db
 - `get/set/remove` reject unknown keys with `UnknownSettingException`.
 - Missing DB row → optional `fallback` provider; if none, `SettingDefinition::default`.
 - Invalid stored int/float/array data throws `InvalidSettingRowException`.
+- `set()`/`setMany()` throw `InvalidArgumentException` for text the database would change silently: NUL on PostgreSQL, invalid UTF-8 on PostgreSQL/MySQL/MariaDB.
 - Yii3 DI wiring keeps config `values` working by passing a `ConfigSettingsProvider` as the `DbSettingsProvider` fallback (precedence: DB row > config value > default).
 - Cache is not built into this package; use core `CachedSettingsProvider(inner: ..., definitions: ...)`.
 - Ships a `yiisoft/db-migration` migration as `Rasuvaeff\Yii3SettingsDb\Migration\M260605120000CreateSettingsTable` (namespaced since 2.0; register with `setSourceNamespaces()`).
@@ -53,7 +54,7 @@ $provider->getByPrefix('mail.');      // ['mail.from' => ..., 'mail.enabled' => 
 $provider->setMany(['mail.from' => 'x', 'mail.enabled' => false]); // transaction
 
 // Key rotation
-$provider->reencryptSecrets(); // int — count of re-encrypted keys
+$provider->reencryptSecrets(onSkipped: fn(string $key, \Throwable $reason) => null); // int — count of re-encrypted keys; onSkipped (optional) names secrets left as they were; a secret saved during the run is kept
 
 // Maintenance
 $provider->staleKeys();  // list<string> — stored keys without a definition
@@ -88,7 +89,7 @@ The shipped `config/di.php` binds:
 ## Console
 
 `ReencryptSettingsCommand` (`settings:reencrypt`, Symfony Console, `#[AsCommand]`).
-Calls `DbSettingsProvider::reencryptSecrets()`. No extra options.
+Calls `DbSettingsProvider::reencryptSecrets()`. No extra options. Prints `Skipped "key": reason` for each secret it could not move; the exit code stays 0.
 
 `SettingsReportCommand` (`settings:report`). Prints per-key source
 (`db` / `config` / `default`), stale stored keys and invalid stored values
