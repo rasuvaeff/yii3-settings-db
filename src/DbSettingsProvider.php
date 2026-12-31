@@ -14,6 +14,8 @@ use Rasuvaeff\Yii3Settings\SettingsProvider;
 use Rasuvaeff\Yii3Settings\SettingState;
 use Rasuvaeff\Yii3Settings\WritableSettingsProvider;
 use Rasuvaeff\Yii3SettingsDb\Crypto\SodiumCipher;
+use Rasuvaeff\Yii3SettingsDb\Exception\InvalidSettingRowException;
+use Rasuvaeff\Yii3SettingsDb\Exception\SkippedSecret;
 use Yiisoft\Db\Connection\ConnectionInterface;
 use Yiisoft\Db\Query\Query;
 
@@ -22,6 +24,11 @@ use Yiisoft\Db\Query\Query;
  */
 final readonly class DbSettingsProvider implements WritableSettingsProvider, SettingsInspector
 {
+    /**
+     * How many times a secret that others keep changing is read again.
+     */
+    private const int REENCRYPT_ATTEMPTS = 3;
+
     /**
      * @var array<string, SettingDefinition>
      */
@@ -109,28 +116,7 @@ final readonly class DbSettingsProvider implements WritableSettingsProvider, Set
             );
         }
 
-        if ($definition->isSecret()) {
-            assert($this->cipher !== null);
-
-            $plaintext = (string) $definition->cast($value);
-            $encrypted = $this->cipher->encrypt(plaintext: $plaintext, aad: $key);
-
-            $this->db->createCommand()
-                ->upsert($this->table, ['key' => $key, 'value' => $encrypted])
-                ->execute();
-
-            return;
-        }
-
-        $this->db->createCommand()
-            ->upsert(
-                $this->table,
-                [
-                    'key' => $key,
-                    'value' => $this->rowMapper->toStorage(definition: $definition, value: $value),
-                ],
-            )
-            ->execute();
+        $this->upsert($key, $this->storedValue(definition: $definition, value: $value));
     }
 
     #[\Override]
@@ -207,12 +193,17 @@ final readonly class DbSettingsProvider implements WritableSettingsProvider, Set
      * Re-encrypts all stored secret values using the active key.
      * Detects plaintext values (without envelope prefix) and encrypts them.
      *
+     * A value another process saves during the run wins: it is never replaced
+     * by the older one read here.
+     *
+     * @param (\Closure(string, \Throwable): void)|null $onSkipped told the key and the reason of every secret that
+     *                                                              could not be moved to the active key: it does not
+     *                                                              decrypt, or it changed on every attempt
+     *
      * @return int number of re-encrypted keys
      */
-    public function reencryptSecrets(): int
+    public function reencryptSecrets(?\Closure $onSkipped = null): int
     {
-        assert($this->cipher !== null);
-
         $rows = (new Query($this->db))
             ->from($this->table)
             ->select(['key', 'value'])
@@ -227,44 +218,73 @@ final readonly class DbSettingsProvider implements WritableSettingsProvider, Set
                 continue;
             }
 
-            $definition = $this->definitions[$key];
-            if (!$definition->isSecret()) {
+            if (!$this->definitions[$key]->isSecret()) {
                 continue;
             }
 
-            $storedValue = $row['value'];
-            if (!\is_string($storedValue)) {
-                continue;
-            }
-
-            if (!str_starts_with($storedValue, 'enc:')) {
-                $plaintext = $storedValue;
-            } else {
-                if ($this->cipher instanceof SodiumCipher) {
-                    $keyId = $this->extractKeyIdFromEnvelope($storedValue);
-                    if ($keyId !== null && $this->cipher->activeKeyId() === $keyId) {
-                        continue;
-                    }
+            try {
+                $count += $this->reencryptRow(key: $key, stored: $row['value'] ?? null) ? 1 : 0;
+            } catch (SkippedSecret $skipped) {
+                if ($onSkipped instanceof \Closure) {
+                    $onSkipped($key, $skipped->reason);
                 }
-
-                try {
-                    $plaintext = $this->cipher->decrypt(ciphertext: $storedValue, aad: $key);
-                } catch (\Throwable) {
-                    continue;
-                }
-            }
-
-            $reEncrypted = $this->cipher->encrypt(plaintext: $plaintext, aad: $key);
-            if ($reEncrypted !== $storedValue) {
-                $this->db->createCommand()
-                    ->update($this->table, ['value' => $reEncrypted], ['key' => $key])
-                    ->execute();
-
-                $count++;
             }
         }
 
         return $count;
+    }
+
+    /**
+     * @throws SkippedSecret
+     */
+    private function reencryptRow(string $key, mixed $stored): bool
+    {
+        assert($this->cipher !== null);
+
+        for ($attempt = 0; $attempt < self::REENCRYPT_ATTEMPTS; ++$attempt) {
+            if (!\is_string($stored)) {
+                throw new SkippedSecret(new InvalidSettingRowException(
+                    message: sprintf('Malformed stored value for secret setting "%s"', $key),
+                ));
+            }
+
+            if ($this->cipher instanceof SodiumCipher && $this->cipher->isUnderActiveKey($stored)) {
+                return false;
+            }
+
+            try {
+                $plaintext = str_starts_with($stored, 'enc:')
+                    ? $this->cipher->decrypt(ciphertext: $stored, aad: $key)
+                    : $stored;
+            } catch (\Throwable $e) {
+                throw new SkippedSecret($e);
+            }
+
+            $reEncrypted = $this->cipher->encrypt(plaintext: $plaintext, aad: $key);
+            if ($reEncrypted === $stored) {
+                return false;
+            }
+
+            $updated = $this->db->createCommand()
+                ->update($this->table, ['value' => $reEncrypted], ['key' => $key, 'value' => $stored])
+                ->execute();
+
+            if ($updated > 0) {
+                return true;
+            }
+
+            // Saved or removed by another process since it was read. The new
+            // value may still be under the old key, so it gets its own turn.
+            $row = $this->queryRow($key);
+            if ($row === null) {
+                return false;
+            }
+
+            /** @psalm-var mixed $stored */
+            $stored = $row['value'] ?? null;
+        }
+
+        throw new SkippedSecret(new \RuntimeException('The value changed on every attempt'));
     }
 
     /**
@@ -332,7 +352,7 @@ final readonly class DbSettingsProvider implements WritableSettingsProvider, Set
             return [];
         }
 
-        $rows = $this->queryRowsByPrefix($prefix);
+        $rows = $this->queryRowsByKeys(array_values($matchingKeys));
         /** @var array<string, mixed> $results */
         $results = [];
 
@@ -347,7 +367,9 @@ final readonly class DbSettingsProvider implements WritableSettingsProvider, Set
     }
 
     /**
-     * Sets multiple values in a single transaction.
+     * Sets multiple values in a single transaction. The rows are written in the
+     * order of their keys, whatever the order of the array: two callers with the
+     * same keys then wait for each other instead of deadlocking.
      *
      * @param array<string, mixed> $values key → value pairs
      *
@@ -360,7 +382,7 @@ final readonly class DbSettingsProvider implements WritableSettingsProvider, Set
             return;
         }
 
-        $entries = [];
+        $rows = [];
         foreach ($values as $key => $value) {
             $definition = $this->definition($key);
 
@@ -370,35 +392,37 @@ final readonly class DbSettingsProvider implements WritableSettingsProvider, Set
                 );
             }
 
-            $entries[] = [$definition, $key, $value];
+            $rows[$key] = $this->storedValue(definition: $definition, value: $value);
         }
 
-        $this->db->transaction(function () use ($entries): void {
-            foreach ($entries as [$definition, $key, $value]) {
-                if ($definition->isSecret()) {
-                    assert($this->cipher !== null);
+        ksort($rows, SORT_STRING);
 
-                    $plaintext = (string) $definition->cast($value);
-                    $encrypted = $this->cipher->encrypt(plaintext: $plaintext, aad: $key);
-
-                    $this->db->createCommand()
-                        ->upsert($this->table, ['key' => $key, 'value' => $encrypted])
-                        ->execute();
-
-                    continue;
-                }
-
-                $this->db->createCommand()
-                    ->upsert(
-                        $this->table,
-                        [
-                            'key' => $key,
-                            'value' => $this->rowMapper->toStorage(definition: $definition, value: $value),
-                        ],
-                    )
-                    ->execute();
+        $this->db->transaction(function () use ($rows): void {
+            foreach ($rows as $key => $stored) {
+                $this->upsert($key, $stored);
             }
         });
+    }
+
+    private function storedValue(SettingDefinition $definition, mixed $value): string
+    {
+        if ($definition->isSecret()) {
+            assert($this->cipher !== null);
+
+            return $this->cipher->encrypt(plaintext: (string) $definition->cast($value), aad: $definition->key);
+        }
+
+        $stored = $this->rowMapper->toStorage(definition: $definition, value: $value);
+        $this->rowMapper->assertStorable(key: $definition->key, stored: $stored, driver: $this->db->getDriverName());
+
+        return $stored;
+    }
+
+    private function upsert(string $key, string $stored): void
+    {
+        $this->db->createCommand()
+            ->upsert($this->table, ['key' => $key, 'value' => $stored])
+            ->execute();
     }
 
     /**
@@ -478,13 +502,15 @@ final readonly class DbSettingsProvider implements WritableSettingsProvider, Set
     }
 
     /**
+     * @param list<string> $keys
+     *
      * @return array<string, array<array-key, mixed>>
      */
-    private function queryRowsByPrefix(string $prefix): array
+    private function queryRowsByKeys(array $keys): array
     {
         $rows = (new Query($this->db))
             ->from($this->table)
-            ->where('"key" LIKE :prefix', [':prefix' => $prefix . '%'])
+            ->where(['key' => $keys])
             ->all();
 
         $result = [];
@@ -511,20 +537,5 @@ final readonly class DbSettingsProvider implements WritableSettingsProvider, Set
             ->one();
 
         return \is_array($row) ? $row : null;
-    }
-
-    private function extractKeyIdFromEnvelope(string $envelope): ?string
-    {
-        $body = substr(string: $envelope, offset: 6);
-
-        $separatorPos = strpos($body, ':');
-
-        if ($separatorPos === false) {
-            return null;
-        }
-
-        $keyId = substr(string: $body, offset: 0, length: $separatorPos);
-
-        return $keyId === '' ? null : $keyId;
     }
 }

@@ -20,8 +20,8 @@
     //   - Lines 277 and 305, ReturnRemoval: `getByPrefix()` with no matching key and
     //     `setMany([])` fall through to an empty loop / empty transaction, the same
     //     observable result.
-    //   - Line 396, ConcatOperandRemoval: a bare `%` selects every row, and the result
-    //     is only looked up by the already-filtered matching keys.
+    //   - setMany(), MethodCallRemoval of storedValue()'s assertStorable(): it refuses
+    //     nothing on SQLite; the database-integration job checks it on the servers.
     //   - Line 401, LogicalOr: Query::all() rows are always arrays with a `key`.
     //   - Lines 84, 113, 206, 324, 361 (`assert($this->cipher !== null)`) and 402
     //     (`!is_array($row)` guard): Not Covered because `\assert()` is compiled out when

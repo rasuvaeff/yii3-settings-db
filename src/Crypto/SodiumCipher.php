@@ -12,7 +12,7 @@ use Rasuvaeff\Yii3Settings\Crypto\DecryptionException;
  */
 final readonly class SodiumCipher implements Cipher
 {
-    private const string ENVELOPE_PREFIX = 'enc:';
+    private const string ENVELOPE_PREFIX = 'enc:v:';
 
     public function __construct(
         private KeyRing $keyRing,
@@ -21,6 +21,18 @@ final readonly class SodiumCipher implements Cipher
     public function activeKeyId(): string
     {
         return $this->keyRing->activeKeyId();
+    }
+
+    /**
+     * Whether the value is an envelope written with the active key.
+     *
+     * @internal
+     */
+    public function isUnderActiveKey(string $envelope): bool
+    {
+        $parts = $this->parts($envelope);
+
+        return $parts !== null && $parts[0] === $this->keyRing->activeKeyId();
     }
 
     #[\Override]
@@ -36,7 +48,7 @@ final readonly class SodiumCipher implements Cipher
         );
 
         return sprintf(
-            '%sv:%s:%s:%s',
+            '%s%s:%s:%s',
             self::ENVELOPE_PREFIX,
             $keyId,
             base64_encode($nonce),
@@ -47,20 +59,15 @@ final readonly class SodiumCipher implements Cipher
     #[\Override]
     public function decrypt(string $ciphertext, string $aad): string
     {
-        if (!str_starts_with($ciphertext, self::ENVELOPE_PREFIX)) {
+        $parts = $this->parts($ciphertext);
+
+        if ($parts === null) {
             throw new DecryptionException('Invalid envelope format');
         }
 
-        $body = substr(string: $ciphertext, offset: strlen(self::ENVELOPE_PREFIX));
-        $parts = explode(':', $body, limit: 4);
-
-        if (count($parts) !== 4 || $parts[0] !== 'v') {
-            throw new DecryptionException('Invalid envelope format');
-        }
-
-        $keyId = $parts[1];
-        $nonce = base64_decode($parts[2], strict: true);
-        $encrypted = base64_decode($parts[3], strict: true);
+        [$keyId, $nonce, $encrypted] = $parts;
+        $nonce = base64_decode($nonce, strict: true);
+        $encrypted = base64_decode($encrypted, strict: true);
 
         if ($nonce === false || $encrypted === false) {
             throw new DecryptionException('Invalid envelope encoding');
@@ -85,5 +92,27 @@ final readonly class SodiumCipher implements Cipher
         }
 
         return $plaintext;
+    }
+
+    /**
+     * @return array{string, string, string}|null key id, encoded nonce, encoded ciphertext
+     */
+    private function parts(string $envelope): ?array
+    {
+        if (!str_starts_with($envelope, self::ENVELOPE_PREFIX)) {
+            return null;
+        }
+
+        // Base64 has no colon, so the last two parts are taken from the end:
+        // a key id like "2026:01" contains one itself.
+        $parts = explode(':', substr($envelope, \strlen(self::ENVELOPE_PREFIX)));
+        $encrypted = array_pop($parts);
+        $nonce = array_pop($parts);
+
+        if ($nonce === null || $parts === []) {
+            return null;
+        }
+
+        return [implode(':', $parts), $nonce, $encrypted];
     }
 }

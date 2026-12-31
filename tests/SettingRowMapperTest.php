@@ -11,6 +11,7 @@ use Rasuvaeff\Yii3SettingsDb\SettingRowMapper;
 use Testo\Assert;
 use Testo\Codecov\Covers;
 use Testo\Data\DataProvider;
+use Testo\Expect;
 use Testo\Lifecycle\BeforeTest;
 use Testo\Test;
 
@@ -115,6 +116,55 @@ final class SettingRowMapperTest
         $definition = new SettingDefinition(key: 'orders.max_items', type: SettingType::Int);
 
         Assert::same($this->mapper->toStorage(definition: $definition, value: 250), '250');
+    }
+
+    public function aFloatSurvivesStorage(): void
+    {
+        $definition = new SettingDefinition(key: 'vat.rate', type: SettingType::Float);
+
+        foreach ([1 / 3, 0.1 + 0.2, 1234567.891234567, 1e15 + 0.5, \PHP_FLOAT_MAX, \PHP_FLOAT_MIN, -0.1, 20.0] as $value) {
+            $stored = $this->mapper->toStorage(definition: $definition, value: $value);
+
+            Assert::same($this->mapper->toValue(row: ['value' => $stored], definition: $definition), $value);
+        }
+    }
+
+    #[DataProvider('unstorableProvider')]
+    public function refusesTextTheDatabaseWouldChange(string $driver, string $stored, string $message): void
+    {
+        Expect::exception(\InvalidArgumentException::class)->withMessage($message);
+
+        $this->mapper->assertStorable(key: 'mail.from', stored: $stored, driver: $driver);
+    }
+
+    /**
+     * @return iterable<string, array{string, string, string}>
+     */
+    public static function unstorableProvider(): iterable
+    {
+        yield 'NUL on PostgreSQL' => ['pgsql', "a\0b", 'Setting "mail.from" contains a NUL byte, which PostgreSQL cannot store'];
+        yield 'invalid UTF-8 on PostgreSQL' => ['pgsql', "a\xff", 'Setting "mail.from" is not valid UTF-8'];
+        yield 'invalid UTF-8 on MySQL' => ['mysql', "a\xff", 'Setting "mail.from" is not valid UTF-8'];
+    }
+
+    #[DataProvider('storableProvider')]
+    public function acceptsTextTheDatabaseKeeps(string $driver, string $stored): void
+    {
+        $this->mapper->assertStorable(key: 'mail.from', stored: $stored, driver: $driver);
+
+        Assert::true(actual: true);
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function storableProvider(): iterable
+    {
+        yield 'NUL on MySQL' => ['mysql', "a\0b"];
+        yield 'NUL on SQLite' => ['sqlite', "a\0b"];
+        yield 'invalid UTF-8 on SQLite' => ['sqlite', "a\xff"];
+        yield 'emoji on PostgreSQL' => ['pgsql', 'я😀'];
+        yield 'empty on PostgreSQL' => ['pgsql', ''];
     }
 
     public function serializesFloatValue(): void

@@ -67,11 +67,41 @@ final class CrossDatabaseMigrationTest
                 Assert::true($provider->get($key) === $long);
             }
 
+            $this->readsAgreeWithWrites($provider);
+            $this->textTheServerWouldChangeIsRefused($database, $provider);
+
             $create->down($builder);
             Assert::null($db->getTableSchema('settings', true));
         } finally {
             $db->createCommand('DROP TABLE IF EXISTS settings')->execute();
             $db->close();
+        }
+    }
+
+    private function readsAgreeWithWrites(DbSettingsProvider $provider): void
+    {
+        $provider->setMany(['vat.rate' => 1234567.891234567, 'page.new' => 'new', 'page.html' => 'html']);
+
+        Assert::same($provider->getByPrefix('page.'), ['page.html' => 'html', 'page.new' => 'new']);
+        Assert::same($provider->get('vat.rate'), 1234567.891234567);
+    }
+
+    private function textTheServerWouldChangeIsRefused(string $database, DbSettingsProvider $provider): void
+    {
+        $provider->set('page.html', 'before');
+
+        foreach ($database === 'pgsql' ? ["a\xff", "a\0b"] : ["a\xff"] as $text) {
+            try {
+                $provider->set('page.html', $text);
+                Assert::fail('expected an InvalidArgumentException');
+            } catch (\InvalidArgumentException) {
+                Assert::same($provider->get('page.html'), 'before');
+            }
+        }
+
+        if ($database !== 'pgsql') {
+            $provider->set('page.html', "a\0b");
+            Assert::same($provider->get('page.html'), "a\0b");
         }
     }
 
@@ -82,6 +112,7 @@ final class CrossDatabaseMigrationTest
             definitions: [
                 'page.html' => new SettingDefinition(key: 'page.html', type: SettingType::String, default: ''),
                 'page.new' => new SettingDefinition(key: 'page.new', type: SettingType::String, default: ''),
+                'vat.rate' => new SettingDefinition(key: 'vat.rate', type: SettingType::Float, default: 0.0),
                 'api.token' => new SettingDefinition(key: 'api.token', type: SettingType::String, default: '', secret: true),
             ],
             cipher: new SodiumCipher(new KeyRing(keys: ['k1' => str_repeat('k', 32)], activeKeyId: 'k1')),

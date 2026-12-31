@@ -203,7 +203,7 @@ $definitions = [
 $provider = new DbSettingsProvider(db: $db, definitions: $definitions, cipher: $cipher);
 
 $provider->set('billing.stripe_key', 'sk_live_xxx');
-// Stored as enc:vkey-2025:... in DB — plaintext never at rest.
+// Stored as enc:v:key-2025:... in DB — plaintext never at rest.
 
 $provider->get('billing.stripe_key'); // 'sk_live_xxx' (transparent decrypt)
 ```
@@ -222,11 +222,20 @@ $state->isWritable;        // true
 ### Key rotation
 
 ```php
-$count = $provider->reencryptSecrets();
+$count = $provider->reencryptSecrets(
+    onSkipped: fn(string $key, \Throwable $reason) => $logger->warning("{$key}: {$reason->getMessage()}"),
+);
 // Decrypts all stored secret values with their current key,
 // re-encrypts with the active key. Plaintext values (without enc: prefix)
 // are encrypted in-place. Returns count of re-encrypted keys.
 ```
+
+It can run while the application works: a secret saved during the run is kept.
+Switch every process to the new active key first, otherwise one that still has
+the old key can save a value under it after its row was done; then run the
+command again. `onSkipped` is optional and names the secrets that stayed as they
+were, for example because their key is gone. The command prints them as
+`Skipped "key": reason`. Do not remove the old key while it names any.
 
 ### Bulk operations
 
@@ -243,11 +252,12 @@ $provider->setMany([
 ]);
 ```
 
-`getByPrefix()` runs a single `LIKE` query, then resolves each key through
+`getByPrefix()` runs a single query for the matching keys, then resolves each key through
 the normal precedence (DB row > fallback > default). `setMany()` validates all
 keys upfront (unknown → `UnknownSettingException`, readonly →
 `ReadonlySettingException`), then upserts in a transaction — if any write fails
-the entire batch rolls back.
+the entire batch rolls back. The rows are written in the order of their keys, so
+two batches with the same keys do not deadlock over the order of their arrays.
 
 ### Console commands
 
@@ -309,6 +319,7 @@ $provider->sourceOf($key); // 'db' | 'config' | 'default' — where the effectiv
 
 - Unknown keys are rejected: `get()`, `set()`, and `remove()` throw `UnknownSettingException`.
 - DB values are normalized through `SettingDefinition`; malformed ints/floats/arrays throw `InvalidSettingRowException`.
+- Text that the database would change without an error is refused with `InvalidArgumentException`: a NUL byte on PostgreSQL, invalid UTF-8 on PostgreSQL, MySQL and MariaDB. Secrets are not affected, they are stored as base64.
 - User values go through bound parameters in write/delete commands.
 - Table names must be trusted application configuration.
 - **At-rest encryption**: XChaCha20-Poly1305 AEAD via libsodium. Each value uses a random 24-byte nonce.

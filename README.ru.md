@@ -210,7 +210,7 @@ $definitions = [
 $provider = new DbSettingsProvider(db: $db, definitions: $definitions, cipher: $cipher);
 
 $provider->set('billing.stripe_key', 'sk_live_xxx');
-// Stored as enc:vkey-2025:... in DB — plaintext never at rest.
+// Stored as enc:v:key-2025:... in DB — plaintext never at rest.
 
 $provider->get('billing.stripe_key'); // 'sk_live_xxx' (transparent decrypt)
 ```
@@ -229,11 +229,21 @@ $state->isWritable;        // true
 ### Ротация ключей
 
 ```php
-$count = $provider->reencryptSecrets();
+$count = $provider->reencryptSecrets(
+    onSkipped: fn(string $key, \Throwable $reason) => $logger->warning("{$key}: {$reason->getMessage()}"),
+);
 // Decrypts all stored secret values with their current key,
 // re-encrypts with the active key. Plaintext values (without enc: prefix)
 // are encrypted in-place. Returns count of re-encrypted keys.
 ```
+
+Команду можно запускать при работающем приложении: секрет, сохранённый во время
+прогона, не теряется. Сначала переключите на новый активный ключ все процессы:
+процесс со старым ключом может записать значение под ним уже после обработки
+строки, и тогда команду нужно запустить ещё раз. `onSkipped` необязателен и
+называет секреты, которые остались как были, например потому, что их ключа
+больше нет. Команда печатает их строкой `Skipped "key": reason`. Не удаляйте
+старый ключ, пока в этом списке кто-то есть.
 
 ### Массовые операции
 
@@ -250,11 +260,12 @@ $provider->setMany([
 ]);
 ```
 
-`getByPrefix()` выполняет один `LIKE`-запрос, затем разрешает каждый ключ по
+`getByPrefix()` выполняет один запрос по подходящим ключам, затем разрешает каждый ключ по
 обычному приоритету (строка БД > fallback > default). `setMany()` заранее
 валидирует все ключи (неизвестный → `UnknownSettingException`, readonly →
 `ReadonlySettingException`), затем делает upsert в транзакции — если любая
-запись падает, откатывается весь батч.
+запись падает, откатывается весь батч. Строки пишутся в порядке ключей, поэтому
+два батча с одними ключами не получают deadlock из-за порядка в массивах.
 
 ### Консольные команды
 
@@ -317,6 +328,7 @@ $provider->pruneStale(); // int — число удалённых строк
 
 - Неизвестные ключи отклоняются: `get()`, `set()` и `remove()` бросают `UnknownSettingException`.
 - Значения БД нормализуются через `SettingDefinition`; некорректные int/float/array бросают `InvalidSettingRowException`.
+- Текст, который база изменила бы без ошибки, отклоняется с `InvalidArgumentException`: байт NUL на PostgreSQL, невалидный UTF-8 на PostgreSQL, MySQL и MariaDB. Секретов это не касается, они хранятся в base64.
 - Пользовательские значения проходят через bound parameters в write/delete-командах.
 - Имена таблиц должны быть доверенной конфигурацией приложения.
 - **Шифрование at-rest**: XChaCha20-Poly1305 AEAD через libsodium. Для каждого значения используется случайный 24-байтовый nonce.

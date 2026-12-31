@@ -89,7 +89,15 @@ make test
   Do **not** re-bind `Settings` here — two vendor packages binding it (or
   `SettingsProvider`) in the `di` group trigger a `yiisoft/config` `Duplicate key`
   error.
-- Reserved SQL words: raw SQL must quote `"key"` and `"value"`.
+- **Never write a column name into a condition by hand.** `"key"` is a string on
+  MySQL and MariaDB, so `getByPrefix()` matched nothing there (#48). Use array
+  conditions; `CrossDatabaseMigrationTest` reads and writes on the real servers.
+- **`reencryptSecrets()` updates a row only while it still holds the value that was
+  read**, otherwise it reverts a secret saved during the run. After a lost race
+  the row is read again, a bounded number of times: inside a caller's snapshot
+  the second read shows the old value for ever.
+- The envelope is parsed from its end, because a key id may contain colons.
+- `setMany()` writes in key order; keep the sort, it prevents deadlocks.
 - Row mapping is strict for stored ints/floats/arrays; malformed data throws
   `InvalidSettingRowException`.
 - Cache is delegated to core `CachedSettingsProvider`; DB writes do not auto-clear cache.
